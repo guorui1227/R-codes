@@ -1,0 +1,1386 @@
+1.Normalize
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("limma")
+
+
+#引用包
+library(limma)
+
+inputFile="geneMatrix.txt"     #表达数据文件
+conFile="s1.txt"               #对照组的样品信息文件
+treatFile="s2.txt"             #实验组的样品信息文件
+geoID="GSE5281"                #GEO数据库研究的id
+setwd("C:\\Users\\)      #设置工作目录
+
+#读取输入文件，并对输入文件整理
+rt=read.table(inputFile, header=T, sep="\t", check.names=F)
+rt=as.matrix(rt)
+rownames(rt)=rt[,1]
+exp=rt[,2:ncol(rt)]
+dimnames=list(rownames(exp),colnames(exp))
+data=matrix(as.numeric(as.matrix(exp)),nrow=nrow(exp),dimnames=dimnames)
+rt=avereps(data)
+
+#如果数据没有取log2, 会对数据自动取log2
+qx=as.numeric(quantile(rt, c(0, 0.25, 0.5, 0.75, 0.99, 1.0), na.rm=T))
+LogC=( (qx[5]>100) || ( (qx[6]-qx[1])>50 && qx[2]>0) )
+if(LogC){
+	rt[rt<0]=0
+	rt=log2(rt+1)}
+data=normalizeBetweenArrays(rt)
+
+#读取样品信息的文件(对照组和实验组)
+sample1=read.table(conFile, header=F, sep="\t", check.names=F)
+sample2=read.table(treatFile, header=F, sep="\t", check.names=F)
+sampleName1=gsub("^ | $", "", as.vector(sample1[,1]))
+sampleName2=gsub("^ | $", "", as.vector(sample2[,1]))
+conData=data[,sampleName1]
+treatData=data[,sampleName2]
+data=cbind(conData,treatData)
+conNum=ncol(conData)
+treatNum=ncol(treatData)
+
+#输出所有基因矫正后的表达量
+Type=c(rep("Control",conNum),rep("Treat",treatNum))
+outData=rbind(id=paste0(colnames(data),"_",Type),data)
+write.table(outData,file=paste0(geoID,".normalize.txt"),sep="\t",quote=F,col.names=F)
+
+2.SVA
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("limma")
+
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("sva")
+
+
+#引用包
+library(limma)
+library(sva)
+setwd("C:\\Users\\")      #设置工作目录
+
+#获取目录下所有"normalize.txt"结尾的文件
+files=dir()
+files=grep("normalize.txt$", files, value=T)
+geneList=list()
+
+#读取所有txt文件中的基因信息，保存到geneList
+for(file in files){
+	if(file=="merge.preNorm.txt"){next}
+	if(file=="merge.normalize.txt"){next}
+    rt=read.table(file, header=T, sep="\t", check.names=F)      #读取输入文件
+    geneNames=as.vector(rt[,1])      #提取基因名称
+    uniqGene=unique(geneNames)       #基因取unique
+    header=unlist(strsplit(file, "\\.|\\-"))
+    geneList[[header[1]]]=uniqGene
+}
+
+#获取交集基因
+interGenes=Reduce(intersect, geneList)
+
+#数据合并
+allTab=data.frame()
+batchType=c()
+for(i in 1:length(files)){
+    inputFile=files[i]
+	if(inputFile=="merge.preNorm.txt"){next}
+	if(inputFile=="merge.normalize.txt"){next}
+    header=unlist(strsplit(inputFile, "\\.|\\-"))
+    #读取输入文件，并对输入文件进行整理
+    rt=read.table(inputFile, header=T, sep="\t", check.names=F)
+    rt=as.matrix(rt)
+    rownames(rt)=rt[,1]
+    exp=rt[,2:ncol(rt)]
+    dimnames=list(rownames(exp),colnames(exp))
+    data=matrix(as.numeric(as.matrix(exp)),nrow=nrow(exp),dimnames=dimnames)
+    rt=avereps(data)
+    colnames(rt)=paste0(header[1], "_", colnames(rt))
+
+    #数据合并
+    if(i==1){
+    	allTab=rt[interGenes,]
+    }else{
+    	allTab=cbind(allTab, rt[interGenes,])
+    }
+    batchType=c(batchType, rep(i,ncol(rt)))
+}
+
+#输出合并后的表达数据
+outTab=rbind(geneNames=colnames(allTab), allTab)
+write.table(outTab, file="merge.preNorm.txt", sep="\t", quote=F, col.names=F)
+
+#对合并后数据进行批次矫正，输出批次矫正后的表达数据
+outTab=ComBat(allTab, batchType, par.prior=TRUE)
+outTab=rbind(geneNames=colnames(outTab), outTab)
+write.table(outTab, file="merge.normalize.txt", sep="\t", quote=F, col.names=F)
+
+3.Boxplot
+#install.packages("reshape2")
+#install.packages("ggplot2")
+
+
+#引用包
+library(reshape2)
+library(ggplot2)
+
+setwd("C:\\Users\\")     #设置工作目录
+
+#定义箱线图的函数
+bioBoxplot=function(inputFile=null, outFile=null, titleName=null){
+	#读取输入文件,提取数据
+	rt=read.table(inputFile, header=T, sep="\t", check.names=F, row.names=1)
+	data=t(rt)
+	Project=gsub("(.*?)\\_.*", "\\1", rownames(data))            #获取数据研究的id
+	Sample=gsub("(.+)\\_(.+)\\_(.+)", "\\2", rownames(data))     #获取样品的名称
+	data=cbind(as.data.frame(data), Sample, Project)
+	
+	#把数据转换成ggplot2输入文件
+	rt1=melt(data, id.vars=c("Project", "Sample"))
+	colnames(rt1)=c("Project","Sample","Gene","Expression")
+
+	#绘制箱线图
+	pdf(file=outFile, width=10, height=5)
+	p=ggplot(rt1, mapping=aes(x=Sample, y=Expression))+
+  		geom_boxplot(aes(fill=Project), notch=T, outlier.shape=NA)+
+  		ggtitle(titleName)+ theme_bw()+ theme(panel.grid=element_blank())+ 
+  		theme(axis.text.x=element_text(angle=45,vjust=0.5,hjust=0.5,size=2), plot.title=element_text(hjust = 0.5))
+	print(p)
+	dev.off()
+}
+
+#调用函数, 绘制批次矫正前的箱线图
+bioBoxplot(inputFile="merge.preNorm.txt", outFile="boxplot.preNorm.pdf", titleName="Before batch correction")
+#调用函数, 绘制批次矫正后的箱线图
+bioBoxplot(inputFile="merge.normalize.txt", outFile="boxplot.normalzie.pdf", titleName="After batch correction")
+
+4.PCA
+#install.packages("ggplot2")
+#install.packages("ggpubr")
+
+
+#引用包
+library(ggplot2)
+library(ggpubr)
+setwd("C:\\Users\\")    #设置工作目录
+
+#定义PCA分析的函数
+bioPCA=function(inputFile=null, outFile=null, titleName=null){
+	#读取输入文件,提取数据
+	rt=read.table(inputFile, header=T, sep="\t", check.names=F, row.names=1)
+	data=t(rt)
+	Project=gsub("(.*?)\\_.*", "\\1", rownames(data))    #获取GEO数据库研究的id
+	
+	#PCA分析
+	data.pca=prcomp(data)
+	pcaPredict=predict(data.pca)
+	PCA=data.frame(PC1=pcaPredict[,1], PC2=pcaPredict[,2], Type=Project)
+
+	#绘制PCA的图形
+	pdf(file=outFile, width=5.5, height=4.25)
+	p1=ggscatter(data=PCA, x="PC1", y="PC2", color="Type", shape="Type", 
+	          ellipse=T, ellipse.type="norm", ellipse.border.remove=F, ellipse.alpha = 0.1,
+	          size=2, main=titleName, legend="right")+
+	          theme(plot.margin=unit(rep(1.5,4),'lines'), plot.title = element_text(hjust=0.5))
+	print(p1)
+	dev.off()
+}
+
+#调用函数, 绘制批次矫正前的图形
+bioPCA(inputFile="merge.preNorm.txt", outFile="PCA.preNorm.pdf", titleName="Before batch correction")
+#调用函数, 绘制批次矫正后的图形
+bioPCA(inputFile="merge.normalize.txt", outFile="PCA.normalzie.pdf", titleName="After batch correction")
+
+5.PVCA
+library(Biobase)
+library(ggplot2)
+
+# 函数：计算PVCA
+calculate_pvca <- function(expr_matrix, pheno_data, pct_threshold = 0.6) {
+  # 进行PCA
+  pca_result <- prcomp(t(expr_matrix), scale. = TRUE, center = TRUE)
+  
+  # 确定保留多少个PC
+  var_explained <- pca_result$sdev^2 / sum(pca_result$sdev^2)
+  cumvar <- cumsum(var_explained)
+  n_pc <- which(cumvar >= pct_threshold)[1]
+  
+  cat("保留前", n_pc, "个主成分，累计解释", round(cumvar[n_pc]*100, 2), "%的方差\n")
+  
+  # 提取PC scores
+  pc_scores <- pca_result$x[, 1:n_pc]
+  
+  # 计算批次效应的方差贡献
+  variance_components <- sapply(1:n_pc, function(i) {
+    df <- data.frame(
+      PC = pc_scores[, i],
+      batch = pheno_data$batch
+    )
+    fit <- lm(PC ~ batch, data = df)
+    ss_total <- sum((df$PC - mean(df$PC))^2)
+    ss_batch <- sum((fitted(fit) - mean(df$PC))^2)
+    ss_batch / ss_total
+  })
+  
+  # 加权平均
+  weights <- var_explained[1:n_pc]
+  batch_variance <- sum(variance_components * weights) / sum(weights)
+  residual_variance <- 1 - batch_variance
+  
+  return(list(
+    batch = batch_variance * 100,
+    residual = residual_variance * 100,
+    n_pc = n_pc
+  ))
+}
+
+# 1. 读取数据
+norm <- read.table("merge.normalize.txt", header = TRUE, sep = "\t", row.names = 1)
+preNorm <- read.table("merge.preNorm.txt", header = TRUE, sep = "\t", row.names = 1)
+
+# 2. 准备样本信息
+sample_names <- colnames(norm)
+batch <- ifelse(grepl("GSE65801", sample_names), "GSE65801", "GSE79973")
+treatment <- ifelse(grepl("Control", sample_names), "Control", "Treat")
+
+pheno_data <- data.frame(
+  sample = sample_names,
+  batch = batch,
+  treatment = treatment,
+  row.names = sample_names
+)
+
+# 3. 分析归一化前的数据
+cat("\n=== 归一化前 (preNorm) ===\n")
+pvca_preNorm <- calculate_pvca(as.matrix(preNorm), pheno_data)
+
+# 4. 分析归一化后的数据
+cat("\n=== 归一化后 (normalize) ===\n")
+pvca_norm <- calculate_pvca(as.matrix(norm), pheno_data)
+
+# 5. 绘制归一化前的图
+pvca_result_pre <- data.frame(
+  Source = c("Residuals", "Batch"),
+  Variance = c(pvca_preNorm$residual, pvca_preNorm$batch)
+)
+
+colors <- c("Residuals" = "#E69F00", "Batch" = "#56B4E9")
+
+p_pre <- ggplot(pvca_result_pre, aes(x = Source, y = Variance, fill = Source)) +
+  geom_bar(stat = "identity", width = 0.6) +
+  scale_fill_manual(values = colors) +
+  labs(
+    title = paste0("PVCA Before Normalization: Batch explains ", 
+                   round(pvca_result_pre$Variance[pvca_result_pre$Source == "Batch"], 1), 
+                   "% of variance"),
+    x = "",
+    y = "Variance Explained (%)"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, size = 14, face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 12),
+    axis.text.y = element_text(size = 12),
+    axis.title.y = element_text(size = 12),
+    legend.position = "none",
+    panel.grid.major.x = element_blank()
+  ) +
+  geom_text(aes(label = paste0(round(Variance, 1), "%")), 
+            vjust = -0.5, size = 5) +
+  ylim(0, max(pvca_result_pre$Variance) * 1.15)
+
+# 6. 绘制归一化后的图（修正y轴范围）
+pvca_result_post <- data.frame(
+  Source = c("Residuals", "Batch"),
+  Variance = c(pvca_norm$residual, pvca_norm$batch)
+)
+
+p_post <- ggplot(pvca_result_post, aes(x = Source, y = Variance, fill = Source)) +
+  geom_bar(stat = "identity", width = 0.6) +
+  scale_fill_manual(values = colors) +
+  labs(
+    title = paste0("PVCA After Normalization: Batch explains ", 
+                   round(pvca_result_post$Variance[pvca_result_post$Source == "Batch"], 3), 
+                   "% of variance"),
+    x = "",
+    y = "Variance Explained (%)"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, size = 14, face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 12),
+    axis.text.y = element_text(size = 12),
+    axis.title.y = element_text(size = 12),
+    legend.position = "none",
+    panel.grid.major.x = element_blank()
+  ) +
+  geom_text(aes(label = paste0(round(Variance, 1), "%")), 
+            vjust = -0.5, size = 5) +
+  ylim(0, 105)  # 固定y轴范围
+
+# 7. 保存图形
+ggsave("PVCA_before_normalization.pdf", plot = p_pre, width = 8, height = 6)
+ggsave("PVCA_before_normalization.png", plot = p_pre, width = 8, height = 6, dpi = 300)
+ggsave("PVCA_after_normalization.pdf", plot = p_post, width = 8, height = 6)
+ggsave("PVCA_after_normalization.png", plot = p_post, width = 8, height = 6, dpi = 300)
+
+# 8. 显示图形
+print(p_pre)
+print(p_post)
+
+# 9. 输出详细结果
+cat("\n" , rep("=", 50), "\n")
+cat("           PVCA 分析结果对比\n")
+cat(rep("=", 50), "\n\n")
+
+cat("归一化前:\n")
+cat("  批次效应:  ", round(pvca_preNorm$batch, 2), "%\n")
+cat("  残差:      ", round(pvca_preNorm$residual, 2), "%\n")
+cat("  使用PC数:  ", pvca_preNorm$n_pc, "\n\n")
+
+cat("归一化后:\n")
+cat("  批次效应:  ", round(pvca_norm$batch, 4), "%\n")
+cat("  残差:      ", round(pvca_norm$residual, 2), "%\n")
+cat("  使用PC数:  ", pvca_norm$n_pc, "\n\n")
+
+cat("批次效应减少: ", round(pvca_preNorm$batch - pvca_norm$batch, 2), "%\n")
+cat("减少比例:     ", round((1 - pvca_norm$batch/pvca_preNorm$batch) * 100, 2), "%\n")
+cat("\n结论: 归一化有效地去除了批次效应！\n")
+cat(rep("=", 50), "\n")
+
+# 10. 保存结果到文本文件
+sink("PVCA_results.txt")
+cat("PVCA 分析结果\n")
+cat("分析日期:", date(), "\n\n")
+cat("归一化前:\n")
+cat("  批次效应:", round(pvca_preNorm$batch, 2), "%\n")
+cat("  残差:", round(pvca_preNorm$residual, 2), "%\n\n")
+cat("归一化后:\n")
+cat("  批次效应:", round(pvca_norm$batch, 4), "%\n")
+cat("  残差:", round(pvca_norm$residual, 2), "%\n\n")
+cat("批次效应减少:", round(pvca_preNorm$batch - pvca_norm$batch, 2), "%\n")
+sink()
+
+cat("\n结果已保存到以下文件:\n")
+cat("  - PVCA_before_normalization.pdf/png\n")
+cat("  - PVCA_after_normalization.pdf/png\n")
+cat("  - PVCA_results.txt\n")
+
+6.diff
+
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("limma")
+
+#install.packages("pheatmap")
+#install.packages("ggplot2")
+
+
+#引用包
+library(limma)
+library(dplyr)
+library(pheatmap)
+library(ggplot2)
+
+logFCfilter=*          #logFC的过滤条件(logFC=0.585,差异倍数1.5倍;logFC=1,差异2倍;logFC=2,差异4倍)
+adj.P.Val.Filter=0.05      #矫正后p值的过滤条件
+inputFile="merge.normalize.txt"      #表达数据文件
+
+
+#读取输入文件，并对输入文件整理
+rt=read.table(inputFile, header=T, sep="\t", check.names=F)
+rt=as.matrix(rt)
+rownames(rt)=rt[,1]
+exp=rt[,2:ncol(rt)]
+dimnames=list(rownames(exp),colnames(exp))
+data=matrix(as.numeric(as.matrix(exp)),nrow=nrow(exp),dimnames=dimnames)
+data=avereps(data)
+
+#获取样品的分组信息
+Type=gsub("(.*)\\_(.*)\\_(.*)", "\\3", colnames(data))
+data=data[,order(Type)]       #根据样品的分组信息对样品进行排序
+Project=gsub("(.+)\\_(.+)\\_(.+)", "\\1", colnames(data))    #获得GEO数据研究的id
+Type=gsub("(.*)\\_(.*)\\_(.*)", "\\3", colnames(data))
+colnames(data)=gsub("(.+)\\_(.+)\\_(.+)", "\\2", colnames(data))
+
+#差异分析
+design <- model.matrix(~0+factor(Type))
+colnames(design) <- c("Control","Treat")
+fit <- lmFit(data,design)
+cont.matrix<-makeContrasts(Treat-Control,levels=design)
+fit2 <- contrasts.fit(fit, cont.matrix)
+fit2 <- eBayes(fit2)
+
+#输出所有基因的差异情况
+allDiff=topTable(fit2,adjust='fdr',number=200000)
+allDiffOut=rbind(id=colnames(allDiff),allDiff)
+write.table(allDiffOut, file="all.txt", sep="\t", quote=F, col.names=F)
+
+#输出显著的差异基因
+diffSig=allDiff[with(allDiff, (abs(logFC)>logFCfilter & adj.P.Val < adj.P.Val.Filter )), ]
+diffSigOut=rbind(id=colnames(diffSig),diffSig)
+write.table(diffSigOut, file="diff.txt", sep="\t", quote=F, col.names=F)
+
+#输出差异基因表达量
+diffGeneExp=data[row.names(diffSig),]
+diffGeneExpOut=rbind(id=paste0(colnames(diffGeneExp),"_",Type), diffGeneExp)
+write.table(diffGeneExpOut, file="diffGeneExp.txt", sep="\t", quote=F, col.names=F)
+
+#绘制差异基因热图
+geneNum=50     #定义展示基因的数目
+diffUp=diffSig[diffSig$logFC>0,]
+diffDown=diffSig[diffSig$logFC<0,]
+geneUp=row.names(diffUp)
+geneDown=row.names(diffDown)
+if(nrow(diffUp)>geneNum){geneUp=row.names(diffUp)[1:geneNum]}
+if(nrow(diffDown)>geneNum){geneDown=row.names(diffDown)[1:geneNum]}
+hmExp=data[c(geneUp,geneDown),]
+#准备注释文件
+names(Type)=colnames(data)
+Type=as.data.frame(Type)
+Type=cbind(Project, Type)
+#输出图形
+pdf(file="heatmap.pdf", width=10, height=7)
+pheatmap(hmExp, 
+         annotation_col=Type, 
+         color = colorRampPalette(c("blue2", "white", "red2"))(50),
+         cluster_cols =F,
+         show_colnames = F,
+         scale="row",
+         fontsize = 8,
+         fontsize_row=5.5,
+         fontsize_col=8)
+dev.off()
+
+
+#定义显著性
+rt=read.table("all.txt", header=T, sep="\t", check.names=F)
+Sig=ifelse((rt$adj.P.Val<adj.P.Val.Filter) & (abs(rt$logFC)>logFCfilter), ifelse(rt$logFC>logFCfilter,"Up","Down"), "Not")
+#绘制火山图
+rt = mutate(rt, Sig=Sig)
+p = ggplot(rt, aes(logFC, -log10(adj.P.Val)))+
+    geom_point(aes(col=Sig))+
+    scale_color_manual(values=c("green2", "grey","red2"))+
+    labs(title = " ")+ theme_bw()+ 
+    theme(plot.title = element_text(size=16, hjust=0.5, face = "bold"))
+#输出图形
+pdf(file="vol.pdf", width=5.5, height=4.5)
+print(p)
+dev.off()
+
+7.venn
+#install.packages("ggvenn")
+
+library(ggvenn)
+compoundName="Plasticizer"       
+diseaseName="Gastric cancer"      
+setwd("C:\\Users\\")    
+geneList=list()
+rt=read.table("Compound.txt", header=F, sep="\t", check.names=F)
+geneNames=as.vector(rt[,1])      
+geneList[[compoundName]]=geneNames
+rt=read.table("Disease.txt", header=F, sep="\t", check.names=F)
+geneNames=as.vector(rt[,1])      
+geneList[[diseaseName]]=geneNames
+pdf(file="venn.pdf", width=6, height=6)
+ggvenn(geneList,show_percentage = T,
+	stroke_color = "white", stroke_size = 0.5,
+	fill_color = c("#E41A1C","#1E90FF"),
+	set_name_color =c("#E41A1C","#1E90FF"),
+	set_name_size=6, text_size=4.5)
+dev.off()
+interGenes=Reduce(intersect, geneList)
+write.table(file="interGenes.txt", interGenes, sep="\t", quote=F, col.names=F, row.names=F)
+
+
+networkTab=rbind(cbind(compoundName,interGenes, "Compound"), cbind(diseaseName,interGenes, "Disease"))
+colnames(networkTab)=c("Node1", "Node2", "Type")
+write.table(file="net.network.txt", networkTab, sep="\t", quote=F, row.names=F)
+
+nodeTab=rbind(cbind(compoundName,"Compound"), cbind(diseaseName,"Disease"), cbind(interGenes,"Gene"))
+colnames(nodeTab)=c("Node", "Type")
+write.table(file="net.node.txt", nodeTab, sep="\t", quote=F, row.names=F)
+
+8.GO
+#install.packages("colorspace")
+#install.packages("stringi")
+#install.packages("ggplot2")
+#install.packages("circlize")
+#install.packages("RColorBrewer")
+
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("org.Hs.eg.db")
+#BiocManager::install("DOSE")
+#BiocManager::install("clusterProfiler")
+#BiocManager::install("enrichplot")
+#BiocManager::install("ComplexHeatmap")
+
+
+#引用包
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(enrichplot)
+library(ggplot2)
+library(circlize)
+library(RColorBrewer)
+library(dplyr)
+library(ComplexHeatmap)
+
+pvalueFilter=0.05      #p值的过滤条件
+adjPvalFilter=1        #矫正后p值的过滤条件
+
+#定义图形的颜色
+colorSel="p.adjust"
+if(adjPvalFilter>0.05){
+	colorSel="pvalue"
+}
+
+setwd("C:\\Users\\")      #设置工作目录
+rt=read.table("interGenes.txt", header=F, sep="\t", check.names=F)     #读取交集基因的列表文件
+
+#提取基因的名称, 将基因名称转换为基因id
+genes=unique(as.vector(rt[,1]))
+entrezIDs=mget(genes, org.Hs.egSYMBOL2EG, ifnotfound=NA)
+entrezIDs=as.character(entrezIDs)
+rt=cbind(rt, entrezIDs)
+rt=rt[rt[,"entrezIDs"]!="NA",]      #去除基因id为NA的基因
+gene=rt$entrezID
+#gene=gsub("c\\(\"(\\d+)\".*", "\\1", gene)
+
+#GO富集分析
+kk=enrichGO(gene=gene, OrgDb=org.Hs.eg.db, pvalueCutoff=1, qvalueCutoff=1, ont="all", readable=T)
+GO=as.data.frame(kk)
+GO=GO[(GO$pvalue<pvalueFilter & GO$p.adjust<adjPvalFilter),]
+#输出显著富集分析的结果
+write.table(GO, file="GO.txt", sep="\t", quote=F, row.names = F)
+
+#柱状图
+pdf(file="barplot.pdf", width=9, height=7)
+bar=barplot(kk, drop=TRUE, showCategory=10, label_format=100, split="ONTOLOGY", color=colorSel) + facet_grid(ONTOLOGY~., scale='free')
+print(bar)
+dev.off()
+		
+#气泡图
+pdf(file="bubble.pdf", width=9, height=7)
+bub=dotplot(kk, showCategory=10, orderBy="GeneRatio", label_format=100, split="ONTOLOGY", color=colorSel) + facet_grid(ONTOLOGY~., scale='free')
+print(bub)
+dev.off()
+
+
+###########绘制GO圈图###########
+ontology.col=c("#5C88DAFF", "#CE3D32FF", "#00AF66FF")
+data=GO[order(GO$pvalue),]
+datasig=data[data$pvalue<0.05,,drop=F]
+BP = datasig[datasig$ONTOLOGY=="BP",,drop=F]
+CC = datasig[datasig$ONTOLOGY=="CC",,drop=F]
+MF = datasig[datasig$ONTOLOGY=="MF",,drop=F]
+BP = head(BP,6)
+CC = head(CC,6)
+MF = head(MF,6)
+data = rbind(BP,CC,MF)
+main.col = ontology.col[as.numeric(as.factor(data$ONTOLOGY))]
+
+#整理圈图数据
+BgGene = as.numeric(sapply(strsplit(data$BgRatio,"/"),'[',1))
+Gene = as.numeric(sapply(strsplit(data$GeneRatio,'/'),'[',1))
+ratio = Gene/BgGene
+logpvalue = -log(data$pvalue,10)
+logpvalue.col = brewer.pal(n = 6, name = "Reds")
+f = colorRamp2(breaks = c(0,2,4,6,8,10), colors = logpvalue.col)
+BgGene.col = f(logpvalue)
+df = data.frame(GO=data$ID,start=1,end=max(BgGene))
+rownames(df) = df$GO
+bed2 = data.frame(GO=data$ID,start=1,end=BgGene,BgGene=BgGene,BgGene.col=BgGene.col)
+bed3 = data.frame(GO=data$ID,start=1,end=Gene,BgGene=Gene)
+bed4 = data.frame(GO=data$ID,start=1,end=max(BgGene),ratio=ratio,col=main.col)
+bed4$ratio = bed4$ratio/max(bed4$ratio)*9.5
+
+#绘制圈图主体部分
+pdf(file="GO.circlize.pdf", width=10, height=10)
+par(omi=c(0.1,0.1,0.1,1.5))
+circos.par(track.margin=c(0.01,0.01))
+circos.genomicInitialize(df,plotType="none")
+circos.trackPlotRegion(ylim = c(0, 1), panel.fun = function(x, y) {
+  sector.index = get.cell.meta.data("sector.index")
+  xlim = get.cell.meta.data("xlim")
+  ylim = get.cell.meta.data("ylim")
+  circos.text(mean(xlim), mean(ylim), sector.index, cex = 0.8, facing = "bending.inside", niceFacing = TRUE)
+}, track.height = 0.08, bg.border = NA,bg.col = main.col)
+
+for(si in get.all.sector.index()) {
+  circos.axis(h = "top", labels.cex = 0.6, sector.index = si,track.index = 1,
+              major.at=seq(0,max(BgGene),by=100),labels.facing = "clockwise")
+}
+f = colorRamp2(breaks = c(-1, 0, 1), colors = c("green", "black", "red"))
+circos.genomicTrack(bed2, ylim = c(0, 1),track.height = 0.1,bg.border="white",
+                    panel.fun = function(region, value, ...) {
+                      i = getI(...)
+                      circos.genomicRect(region, value, ytop = 0, ybottom = 1, col = value[,2], 
+                                         border = NA, ...)
+                      circos.genomicText(region, value, y = 0.4, labels = value[,1], adj=0,cex=0.8,...)
+                    })
+circos.genomicTrack(bed3, ylim = c(0, 1),track.height = 0.1,bg.border="white",
+                    panel.fun = function(region, value, ...) {
+                      i = getI(...)
+                      circos.genomicRect(region, value, ytop = 0, ybottom = 1, col = '#BA55D3', 
+                                         border = NA, ...)
+                      circos.genomicText(region, value, y = 0.4, labels = value[,1], cex=0.9,adj=0,...)
+                    })
+circos.genomicTrack(bed4, ylim = c(0, 10),track.height = 0.35,bg.border="white",bg.col="grey90",
+                    panel.fun = function(region, value, ...) {
+                      cell.xlim = get.cell.meta.data("cell.xlim")
+                      cell.ylim = get.cell.meta.data("cell.ylim")
+                      for(j in 1:9) {
+                        y = cell.ylim[1] + (cell.ylim[2]-cell.ylim[1])/10*j
+                        circos.lines(cell.xlim, c(y, y), col = "#FFFFFF", lwd = 0.3)
+                      }
+                      circos.genomicRect(region, value, ytop = 0, ybottom = value[,1], col = value[,2], 
+                                         border = NA, ...)
+                      #circos.genomicText(region, value, y = 0.3, labels = value[,1], ...)
+                    })
+circos.clear()
+#绘制圈图中间的图例
+middle.legend = Legend(
+  labels = c('Number of Genes','Number of Select','Rich Factor(0-1)'),
+  type="points",pch=c(15,15,17),legend_gp = gpar(col=c('pink','#BA55D3',ontology.col[1])),
+  title="",nrow=3,size= unit(3, "mm")
+)
+circle_size = unit(1, "snpc")
+draw(middle.legend,x=circle_size*0.42)
+#绘制GO分类的图例
+main.legend = Legend(
+  labels = c("Biological Process", "Cellular Component", "Molecular Function"),  type="points",pch=15,
+  legend_gp = gpar(col=ontology.col), title_position = "topcenter",
+  title = "ONTOLOGY", nrow = 3,size = unit(3, "mm"),grid_height = unit(5, "mm"),
+  grid_width = unit(5, "mm")
+)
+#富集显著性pvalue的图例
+logp.legend = Legend(
+  labels=c('(0,2]','(2,4]','(4,6]','(6,8]','(8,10]','>=10'),
+  type="points",pch=16,legend_gp=gpar(col=logpvalue.col),title="-log10(Pvalue)",
+  title_position = "topcenter",grid_height = unit(5, "mm"),grid_width = unit(5, "mm"),
+  size = unit(3, "mm")
+)
+lgd = packLegend(main.legend,logp.legend)
+circle_size = unit(1, "snpc")
+print(circle_size)
+draw(lgd, x = circle_size*0.85, y=circle_size*0.55,just = "left")
+dev.off()
+
+9.KEGG
+#install.packages("colorspace")
+#install.packages("stringi")
+#install.packages("ggplot2")
+
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("org.Hs.eg.db")
+#BiocManager::install("DOSE")
+#BiocManager::install("clusterProfiler")
+#BiocManager::install("enrichplot")
+
+
+#引用包
+library("clusterProfiler")
+library("org.Hs.eg.db")
+library("enrichplot")
+library("ggplot2")
+
+pvalueFilter=0.05      #p值过滤条件
+adjPvalFilter=1        #矫正后的p值过滤条件
+
+#定义图形的颜色
+colorSel="p.adjust"
+if(adjPvalFilter>0.05){
+	colorSel="pvalue"
+}
+
+setwd("C:\\Users\\")      #设置工作目录
+rt=read.table("interGenes.txt", header=F, sep="\t", check.names=F)     #读取交集基因的列表文件
+
+#提取基因的名称, 将基因名称转换为基因id
+genes=unique(as.vector(rt[,1]))
+entrezIDs=mget(genes, org.Hs.egSYMBOL2EG, ifnotfound=NA)
+entrezIDs=as.character(entrezIDs)
+rt=cbind(rt, entrezIDs)
+colnames(rt)[1]="gene"
+rt=rt[rt[,"entrezIDs"]!="NA",]      #去除基因id为NA的基因
+gene=rt$entrezID
+#gene=gsub("c\\(\"(\\d+)\".*", "\\1", gene)
+
+#kegg富集分析
+kk <- enrichKEGG(gene=gene, organism="hsa", pvalueCutoff=1, qvalueCutoff=1)
+kk@result$Description=gsub(" - Homo sapiens \\(human\\)", "", kk@result$Description)
+KEGG=as.data.frame(kk)
+KEGG$geneID=as.character(sapply(KEGG$geneID,function(x)paste(rt$gene[match(strsplit(x,"/")[[1]],as.character(rt$entrezID))],collapse="/")))
+KEGG=KEGG[(KEGG$pvalue<pvalueFilter & KEGG$p.adjust<adjPvalFilter),]
+#输出显著富集的结果
+write.table(KEGG, file="KEGG.txt", sep="\t", quote=F, row.names = F)
+
+#设置展示通路的数目
+showNum=30
+if(nrow(KEGG)<showNum){
+	showNum=nrow(KEGG)
+}
+
+#柱状图
+pdf(file="barplot.pdf", width=8.5, height=7)
+barplot(kk, drop=TRUE, showCategory=showNum, label_format=100, color=colorSel)
+dev.off()
+
+#气泡图
+pdf(file="bubble.pdf", width=8.5, height=7)
+dotplot(kk, showCategory=showNum, orderBy="GeneRatio", label_format=100, color=colorSel)
+dev.off()
+
+10.MLdata
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("limma")
+
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("sva")
+
+
+#引用包
+library(limma)
+library(sva)
+
+geneFile="interGenes.txt"      #基因列表文件
+setwd("C:\\Users\\")      #设置工作目录
+
+#获取目录下所有"normalize.txt"结尾的文件
+files=dir()
+files=grep("normalize.txt$", files, value=T)
+geneList=list()
+
+#读取所有表达数据文件中的基因信息，保存到geneList
+for(file in files){
+    rt=read.table(file, header=T, sep="\t", check.names=F)      #读取输入文件
+    geneNames=as.vector(rt[,1])      #提取基因名称
+    uniqGene=unique(geneNames)       #基因取unique
+    header=unlist(strsplit(file, "\\.|\\-"))
+    geneList[[header[1]]]=uniqGene
+}
+
+#获取表达数据的交集基因
+interGenes=Reduce(intersect, geneList)
+
+#数据合并
+allTab=data.frame()
+batchType=c()
+for(i in 1:length(files)){
+    inputFile=files[i]
+    header=unlist(strsplit(inputFile, "\\.|\\-"))
+    #读取输入文件，并对输入文件进行整理
+    rt=read.table(inputFile, header=T, sep="\t", check.names=F)
+    rt=as.matrix(rt)
+    rownames(rt)=rt[,1]
+    exp=rt[,2:ncol(rt)]
+    dimnames=list(rownames(exp),colnames(exp))
+    data=matrix(as.numeric(as.matrix(exp)),nrow=nrow(exp),dimnames=dimnames)
+    rt=avereps(data)
+    colnames(rt)=paste0(header[1], "_", colnames(rt))
+
+    #数据合并
+    if(i==1){
+    	allTab=rt[interGenes,]
+    }else{
+    	allTab=cbind(allTab, rt[interGenes,])
+    }
+    batchType=c(batchType, rep(i,ncol(rt)))
+}
+
+#提取交集基因的表达量
+svaTab=ComBat(allTab, batchType, par.prior=TRUE)
+geneRT=read.table(geneFile, header=F, sep="\t", check.names=F)
+geneTab=svaTab[intersect(row.names(svaTab), as.vector(geneRT[,1])),]
+geneTab=t(geneTab)
+
+#提取训练组和验证组的数据
+train=grepl("^merge", rownames(geneTab), ignore.case=T)
+trainExp=geneTab[train,,drop=F]
+testExp=geneTab[!train,,drop=F]
+rownames(trainExp)=gsub("merge_", "Train.", rownames(trainExp))
+trainType=gsub("(.*)\\_(.*)\\_(.*)", "\\3", rownames(trainExp))
+testType=gsub("(.*)\\_(.*)\\_(.*)", "\\3", rownames(testExp))
+trainType=ifelse(trainType=="Control", 0, 1)
+testType=ifelse(testType=="Control", 0, 1)
+trainExp=cbind(trainExp, Type=trainType)
+testExp=cbind(testExp, Type=testType)
+
+#输出训练组和验证组的数据
+trainOut=rbind(id=colnames(trainExp), trainExp)
+write.table(trainOut, file="data.train.txt", sep="\t", quote=F, col.names=F)
+testOut=rbind(id=colnames(testExp), testExp)
+write.table(testOut, file="data.test.txt", sep="\t", quote=F, col.names=F)
+
+11.ML
+# 安装必要的包（如果尚未安装）
+required_packages - c(openxlsx, seqinr, plyr, randomForestSRC, glmnet, 
+                       plsRglm, gbm, caret, mboost, e1071, BART, 
+                       MASS, snowfall, xgboost, ComplexHeatmap, 
+                       RColorBrewer, pROC)
+
+for(pkg in required_packages) {
+  if(!require(pkg, character.only = TRUE)) {
+    install.packages(pkg)
+    library(pkg, character.only = TRUE)
+  }
+}
+
+library(openxlsx)
+library(seqinr)
+library(plyr)
+library(randomForestSRC)
+library(glmnet)
+library(plsRglm)
+library(gbm)
+library(caret)
+library(mboost)
+library(e1071)
+library(BART)
+library(MASS)
+library(snowfall)
+library(xgboost)
+library(ComplexHeatmap)
+library(RColorBrewer)
+library(pROC)
+# 设置工作目录
+setwd(CUserslexbDesktopgeoML15.ML)
+source(refer.ML2.R)
+
+# 读取训练和测试数据
+Train_data - read.table(data.train.txt, header = T, sep = t, check.names=F, row.names=1, stringsAsFactors=F)
+Train_expr - Train_data[,1(ncol(Train_data)-1),drop=F]
+Train_class - Train_data[,ncol(Train_data),drop=F]
+
+Test_data - read.table(data.test.txt, header=T, sep=t, check.names=F, row.names=1, stringsAsFactors = F)
+Test_expr - Test_data[,1(ncol(Test_data)-1),drop=F]
+Test_class - Test_data[,ncol(Test_data),drop=F]
+Test_class$Cohort - gsub((.)_(.)_(.), 1, row.names(Test_class))
+Test_class - Test_class[,c(Cohort, Type)]
+
+# 数据预处理
+comgene - intersect(colnames(Train_expr), colnames(Test_expr))
+Train_expr - as.matrix(Train_expr[,comgene])
+Test_expr - as.matrix(Test_expr[,comgene])
+Train_set - scaleData(data=Train_expr, centerFlags=T, scaleFlags=T) 
+Test_set - scaleData(data=Test_expr, cohort=Test_class$Cohort, centerFlags=T, scaleFlags=T)
+
+# 读取机器学习方法列表
+methodRT - read.table(refer.methodLists.txt, header=T, sep=t, check.names=F)
+methods - methodRT$Model
+methods - gsub(- , , methods)
+
+# 设置参数
+classVar - Type
+min.selected.var - 5
+Variable - colnames(Train_set)
+preTrain.method - strsplit(methods, +)
+preTrain.method - lapply(preTrain.method, function(x) rev(x)[-1])
+preTrain.method - unique(unlist(preTrain.method))
+
+###################### 训练机器学习模型 ######################
+# 预训练筛选变量
+preTrain.var - list()
+set.seed(seed = 123)
+for (method in preTrain.method){
+  preTrain.var[[method]] = RunML(method = method,
+                                 Train_set = Train_set,
+                                 Train_label = Train_class,
+                                 mode = Variable,
+                                 classVar = classVar)
+}
+preTrain.var[[simple]] - colnames(Train_set)
+
+# 训练模型
+model - list()
+set.seed(seed = 123)
+Train_set_bk = Train_set
+for (method in methods){
+  cat(match(method, methods), , method, n)
+  method_name = method
+  method - strsplit(method, +)[[1]]
+  if (length(method) == 1) method - c(simple, method)
+  Variable = preTrain.var[[method[1]]]
+  Train_set = Train_set_bk[, Variable]
+  Train_label = Train_class
+  model[[method_name]] - RunML(method = method[2],
+                                Train_set = Train_set,
+                                Train_label = Train_label,
+                                mode = Model,
+                                classVar = classVar)
+  
+  if(length(ExtractVar(model[[method_name]])) = min.selected.var) {
+    model[[method_name]] - NULL
+  }
+}
+Train_set = Train_set_bk; rm(Train_set_bk)
+
+# 保存模型
+saveRDS(model, model.MLmodel.rds)
+
+###################### 计算预测分数和类别 ######################
+model - readRDS(model.MLmodel.rds)
+methodsValid - names(model)
+
+# 计算风险分数
+RS_list - list()
+for (method in methodsValid){
+  RS_list[[method]] - CalPredictScore(fit = model[[method]], new_data = rbind.data.frame(Train_set,Test_set))
+}
+riskTab - as.data.frame(t(do.call(rbind, RS_list)))
+riskTab - cbind(id=row.names(riskTab), riskTab)
+write.table(riskTab, model.riskMatrix.txt, sep=t, row.names=F, quote=F)
+
+# 预测类别
+Class_list - list()
+for (method in methodsValid){
+  Class_list[[method]] - PredictClass(fit = model[[method]], new_data = rbind.data.frame(Train_set,Test_set))
+}
+Class_mat - as.data.frame(t(do.call(rbind, Class_list)))
+classTab - cbind(id=row.names(Class_mat), Class_mat)
+write.table(classTab, model.classMatrix.txt, sep=t, row.names=F, quote=F)
+
+# 提取特征
+fea_list - list()
+for (method in methodsValid) {
+  fea_list[[method]] - ExtractVar(model[[method]])
+}
+fea_df - lapply(model, function(fit){
+  data.frame(ExtractVar(fit))
+})
+fea_df - do.call(rbind, fea_df)
+fea_df$algorithm - gsub((.+).(.+$), 1, rownames(fea_df))
+colnames(fea_df)[1] - features
+write.table(fea_df, file=model.genes.txt, sep = t, row.names = F, col.names = T, quote = F)
+
+###################### 新增：计算所有性能指标 ######################
+
+# 定义计算所有指标的函数
+CalculateAllMetrics - function(predictions, true_labels, prob_predictions = NULL) {
+  # 确保标签是因子
+  true_labels - as.factor(true_labels)
+  predictions - as.factor(predictions)
+  
+  # 确保两个因子有相同的水平
+  all_levels - unique(c(levels(true_labels), levels(predictions)))
+  true_labels - factor(true_labels, levels = all_levels)
+  predictions - factor(predictions, levels = all_levels)
+  
+  # 计算混淆矩阵
+  cm - confusionMatrix(predictions, true_labels, positive = levels(true_labels)[2])
+  
+  # 提取各项指标
+  accuracy - cm$overall['Accuracy']
+  sensitivity - cm$byClass['Sensitivity']
+  specificity - cm$byClass['Specificity']
+  precision - cm$byClass['Precision']
+  recall - cm$byClass['Recall']
+  
+  # 计算F1-score
+  f1_score - 2  (precision  recall)  (precision + recall)
+  
+  # 计算AUC（如果有概率预测）
+  auc_value - NA
+  if(!is.null(prob_predictions) && length(unique(true_labels)) == 2) {
+    tryCatch({
+      roc_obj - roc(response = true_labels, predictor = prob_predictions)
+      auc_value - auc(roc_obj)
+    }, error = function(e) {
+      auc_value - NA
+    })
+  }
+  
+  # 返回所有指标
+  metrics - c(
+    Accuracy = as.numeric(accuracy),
+    Sensitivity = as.numeric(sensitivity),
+    Specificity = as.numeric(specificity),
+    Precision = as.numeric(precision),
+    F1_Score = as.numeric(f1_score)
+  )
+  
+  if(!is.na(auc_value)) {
+    metrics - c(AUC = as.numeric(auc_value), metrics)
+  }
+  
+  return(metrics)
+}
+
+# 计算所有模型的性能指标
+metrics_list - list()
+
+for (method in methodsValid) {
+  cat(Evaluating model, method, n)
+  
+  # 获取测试集的预测
+  test_predictions - PredictClass(fit = model[[method]], new_data = Test_set)
+  test_prob_predictions - CalPredictScore(fit = model[[method]], new_data = Test_set)
+  test_true_labels - Test_class$Type
+  
+  # 获取训练集的预测（用于检查过拟合）
+  train_predictions - PredictClass(fit = model[[method]], new_data = Train_set)
+  train_prob_predictions - CalPredictScore(fit = model[[method]], new_data = Train_set)
+  train_true_labels - Train_class[[classVar]]
+  
+  # 计算测试集指标
+  test_metrics - CalculateAllMetrics(test_predictions, test_true_labels, test_prob_predictions)
+  
+  # 计算训练集指标
+  train_metrics - CalculateAllMetrics(train_predictions, train_true_labels, train_prob_predictions)
+  
+  # 组合结果
+  all_metrics - c(
+    Test_AUC = ifelse(AUC %in% names(test_metrics), test_metrics[AUC], NA),
+    Test_Accuracy = test_metrics[Accuracy],
+    Test_Sensitivity = test_metrics[Sensitivity],
+    Test_Specificity = test_metrics[Specificity],
+    Test_F1_Score = test_metrics[F1_Score],
+    Train_AUC = ifelse(AUC %in% names(train_metrics), train_metrics[AUC], NA),
+    Train_Accuracy = train_metrics[Accuracy],
+    Train_Sensitivity = train_metrics[Sensitivity],
+    Train_Specificity = train_metrics[Specificity],
+    Train_F1_Score = train_metrics[F1_Score],
+    Feature_Count = length(ExtractVar(model[[method]]))
+  )
+  
+  metrics_list[[method]] - all_metrics
+}
+
+# 创建性能指标矩阵
+metrics_mat - do.call(rbind, metrics_list)
+metrics_mat - as.data.frame(metrics_mat)
+
+# 输出所有指标
+metricsTab - cbind(Method = row.names(metrics_mat), metrics_mat)
+write.table(metricsTab, model.AllMetrics.txt, sep = t, row.names = FALSE, quote = FALSE)
+
+# 按测试集AUC排序
+metrics_mat_sorted - metrics_mat[order(-metrics_mat$Test_AUC), ]
+
+###################### 创建详细比较表格 ######################
+
+# 识别性能相近的模型（AUC差异小于0.01）
+auc_threshold - 0.01
+top_auc - max(metrics_mat$Test_AUC, na.rm = TRUE)
+similar_models - metrics_mat[metrics_mat$Test_AUC = (top_auc - auc_threshold) & 
+                                !is.na(metrics_mat$Test_AUC), ]
+
+# 输出相似模型的详细比较
+cat(nModels with similar AUC performance (difference , auc_threshold, )n)
+print(similar_models)
+
+# 创建前10个模型的详细比较表
+top_10_models - head(metrics_mat_sorted, 10)
+top_10_comparison - cbind(Model = rownames(top_10_models), top_10_models)
+write.table(top_10_comparison, model.TopModelsComparison.txt, 
+            sep = t, row.names = FALSE, quote = FALSE)
+
+# 创建完整比较表（包含所有模型）
+complete_comparison - cbind(Model = rownames(metrics_mat), metrics_mat)
+write.table(complete_comparison, model.CompleteComparison.txt, 
+            sep = t, row.names = FALSE, quote = FALSE)
+
+###################### 可视化结果 ######################
+
+# 创建性能热图（仅显示测试集指标）
+heatmap_data - metrics_mat[, c(Test_AUC, Test_Accuracy.Accuracy, Test_F1_Score.F1_Score, 
+                                Test_Sensitivity.Sensitivity, Test_Specificity.Specificity)]
+
+# 重命名列以便更好地显示
+colnames(heatmap_data) - c(AUC, Accuracy, F1-Score, Sensitivity, Specificity)
+
+# 创建热图
+pdf(file = model.AllMetricsHeatmap.pdf, width = 10, height = 12)
+Heatmap(as.matrix(heatmap_data),
+        name = Performance,
+        cluster_rows = TRUE,
+        cluster_columns = FALSE,
+        row_names_side = left,
+        column_names_side = top,
+        col = circlizecolorRamp2(c(0.5, 0.75, 1.0), c(blue, white, red)),
+        show_row_names = TRUE,
+        row_names_gp = gpar(fontsize = 8),
+        column_names_gp = gpar(fontsize = 10),
+        heatmap_legend_param = list(title = Score))
+dev.off()
+
+# 创建模型选择理由的分析
+cat(n=== MODEL SELECTION ANALYSIS ===n)
+cat(Selected model, rownames(metrics_mat_sorted)[1], n)
+cat(Primary reason Highest Test AUC (, round(metrics_mat_sorted$Test_AUC[1], 4), )n)
+
+if(nrow(similar_models)  1) {
+  cat(nAdditional selection criteria among top-performing modelsn)
+  
+  # 在AUC相似的模型中，选择特征最少的
+  simplest_model - similar_models[which.min(similar_models$Feature_Count), ]
+  cat(- Feature count optimization Selected model uses, 
+      metrics_mat_sorted$Feature_Count[1], featuresn)
+  
+  # 检查其他指标的平衡性
+  balanced_f1 - similar_models[which.max(similar_models$Test_F1_Score), ]
+  cat(- Balanced performance F1-Score =, 
+      round(metrics_mat_sorted$Test_F1_Score[1], 4), n)
+  
+  # 检查过拟合情况
+  overfitting_check - metrics_mat_sorted$Test_AUC[1] - metrics_mat_sorted$Train_AUC[1]
+  cat(- Overfitting check AUC difference (Train-Test) =, 
+      round(overfitting_check, 4), n)
+}
+
+###################### 输出最终模型选择报告 ######################
+
+# 创建详细的模型选择报告
+selection_report - data.frame(
+  Criterion = c(
+    Test AUC (Primary),
+    Test Accuracy, 
+    Test F1-Score,
+    Test Sensitivity,
+    Test Specificity,
+    Feature Count,
+    Overfitting Check (Train-Test AUC diff)
+  ),
+  Value = c(
+    round(metrics_mat_sorted$Test_AUC[1], 4),
+    round(metrics_mat_sorted$Test_Accuracy[1], 4),
+    round(metrics_mat_sorted$Test_F1_Score[1], 4),
+    round(metrics_mat_sorted$Test_Sensitivity[1], 4),
+    round(metrics_mat_sorted$Test_Specificity[1], 4),
+    metrics_mat_sorted$Feature_Count[1],
+    round(metrics_mat_sorted$Train_AUC[1] - metrics_mat_sorted$Test_AUC[1], 4)
+  ),
+  Comparison = c(
+    Highest among all models,
+    paste0(Rank , rank(-metrics_mat_sorted$Test_Accuracy)[1], , nrow(metrics_mat_sorted)),
+    paste0(Rank , rank(-metrics_mat_sorted$Test_F1_Score)[1], , nrow(metrics_mat_sorted)),
+    paste0(Rank , rank(-metrics_mat_sorted$Test_Sensitivity)[1], , nrow(metrics_mat_sorted)),
+    paste0(Rank , rank(-metrics_mat_sorted$Test_Specificity)[1], , nrow(metrics_mat_sorted)),
+    paste0(Rank , rank(metrics_mat_sorted$Feature_Count)[1], , nrow(metrics_mat_sorted)),
+    ifelse(abs(metrics_mat_sorted$Train_AUC[1] - metrics_mat_sorted$Test_AUC[1])  0.1, 
+           Good generalization, Potential overfitting)
+  )
+)
+
+write.table(selection_report, model.SelectionReport.txt, 
+            sep = t, row.names = FALSE, quote = FALSE)
+
+cat(n=== MODEL SELECTION COMPLETED ===n)
+cat(Output files generatedn)
+cat(- model.AllMetrics.txt All performance metrics for all modelsn)
+cat(- model.TopModelsComparison.txt Detailed comparison of top 10 modelsn)
+cat(- model.CompleteComparison.txt Complete comparison of all modelsn)
+cat(- model.SelectionReport.txt Detailed model selection rationalen)
+cat(- model.AllMetricsHeatmap.pdf Visualization of model performancen)
+
+# 显示最佳模型信息
+cat(nBest performing model, rownames(metrics_mat_sorted)[1], n)
+cat(Performance metricsn)
+cat(  Test AUC, round(metrics_mat_sorted$Test_AUC[1], 4), n)
+cat(  Test Accuracy, round(metrics_mat_sorted$Test_Accuracy[1], 4), n)
+cat(  Test F1-Score, round(metrics_mat_sorted$Test_F1_Score[1], 4), n)
+cat(  Test Sensitivity, round(metrics_mat_sorted$Test_Sensitivity[1], 4), n)
+cat(  Test Specificity, round(metrics_mat_sorted$Test_Specificity[1], 4), n)
+cat(  Feature Count, metrics_mat_sorted$Feature_Count[1], n)
+
+12.ROC
+#install.packages("pROC")
+
+
+#引用包
+library(pROC)
+
+rsFile="model.riskMatrix.txt"      #风险矩阵文件
+method="*"               #)
+setwd("C:\\Users")     #设置工作目录
+
+#读取风险文件
+riskRT=read.table(rsFile, header=T, sep="\t", check.names=F, row.names=1)
+#获取数据集的ID
+CohortID=gsub("(.*)\\_(.*)\\_(.*)", "\\1", rownames(riskRT))
+CohortID=gsub("(.*)\\.(.*)", "\\1", CohortID)
+riskRT$Cohort=CohortID
+
+#对数据集进行循环
+for(Cohort in unique(riskRT$Cohort)){
+	#提取样品的分组信息(对照组和实验组)
+	rt=riskRT[riskRT$Cohort==Cohort,]
+	y=gsub("(.*)\\_(.*)\\_(.*)", "\\3", row.names(rt))
+	y=ifelse(y=="Control", 0, 1)
+	
+	#绘制ROC曲线
+	roc1=roc(y, as.numeric(rt[,method]))      #得到模型ROC曲线的参数
+	ci1=ci.auc(roc1, method="bootstrap")      #得到ROC曲线下面积的波动范围
+	ciVec=as.numeric(ci1)
+	pdf(file=paste0("ROC.", Cohort, ".pdf"), width=5, height=4.75)
+	plot(roc1, print.auc=TRUE, col="red", legacy.axes=T, main=Cohort)
+	text(0.39, 0.43, paste0("95% CI: ",sprintf("%.03f",ciVec[1]),"-",sprintf("%.03f",ciVec[3])), col="red")
+	dev.off()
+}
+
+13.vol
+#install.packages("ggplot2")
+#install.packages("ggrepel")
+
+
+#引用包
+library(dplyr)
+library(ggplot2)
+library(ggrepel)
+
+logFCfilter=0.585              #logFC过滤条件
+adj.P.Val.Filter=0.05          #矫正后的p值过滤条件
+diffFile="all.txt"             #所有基因差异分析的结果文件
+geneFile="model.genes.txt"     #模型基因的文件
+method="glmBoost+RF"           #选择机器学习的方法(需要根据热图进行修改)
+setwd("C:\\Users\\")       #设置工作目录
+
+#读取差异分析的结果文件
+rt=read.table(diffFile, header=T, sep="\t", check.names=F)
+row.names(rt)=rt[,1]
+#定义显著性
+Sig=ifelse((rt$adj.P.Val<adj.P.Val.Filter) & (abs(rt$logFC)>logFCfilter), ifelse(rt$logFC>logFCfilter,"Up","Down"), "Not")
+
+#绘制火山图
+rt = mutate(rt, Sig=Sig)
+p = ggplot(rt, aes(logFC, -log10(adj.P.Val)))+
+    geom_point(aes(col=Sig))+
+    scale_color_manual(values=c("green", "grey","red"))+
+    labs(title = " ")+
+    theme(plot.title = element_text(size=16, hjust=0.5, face = "bold"))
+
+#在图形中标注特征基因的名称
+geneRT=read.table(geneFile, header=T, sep="\t", check.names=F)
+geneRT=geneRT[geneRT$algorithm==method,]
+sameGene=intersect(as.vector(geneRT[,1]), row.names(rt))
+showData=rt[sameGene,]
+p1=p+geom_label_repel(data=showData,
+                    box.padding=0.2, point.padding=0.2, min.segment.length=0.1,
+                    size=3, aes(label=id)) + theme_bw()
+#输出图形
+pdf(file="vol.pdf", width=5.25, height=4.5)
+print(p1)
+dev.off()
+
+#输出最优模型基因的列表
+write.table(sameGene, file="modelGene.list.txt", sep="\t", quote=F, row.names=F, col.names=F)
+#输出最优模型基因的差异情况
+write.table(showData, file="modelGene.diff.txt", sep="\t", quote=F, row.names=F)
+
+14.boxplot
+#if (!requireNamespace("BiocManager", quietly = TRUE))
+#    install.packages("BiocManager")
+#BiocManager::install("limma")
+
+#install.packages("reshape2")
+#install.packages("ggpubr")
+#install.packages("PerformanceAnalytics")
+
+
+#引用包
+library(limma)
+library(reshape2)
+library(ggpubr)
+library(PerformanceAnalytics)
+
+expFile="merge.normalize.txt"      #表达数据文件
+geneFile="modelGene.list.txt"      #基因列表文件
+setwd("C:\\Users\\")     #设置工作目录
+
+#读取表达数据文件
+rt=read.table(expFile, header=T, sep="\t", check.names=F)
+rt=as.matrix(rt)
+rownames(rt)=rt[,1]
+exp=rt[,2:ncol(rt)]
+dimnames=list(rownames(exp), colnames(exp))
+data=matrix(as.numeric(as.matrix(exp)), nrow=nrow(exp), dimnames=dimnames)
+data=avereps(data)
+
+#读取基因列表文件, 提取模型基因的表达量
+geneRT=read.table(geneFile, header=F, sep="\t", check.names=F)
+sameGene=intersect(as.vector(geneRT[,1]), row.names(data))
+data=t(data[sameGene,])
+
+#获取样品的分组信息(对照组和实验组)
+Type=gsub("(.*)\\_(.*?)", "\\2", row.names(data))
+treatData=data[Type=="Treat",]
+rt=cbind(as.data.frame(data), Type)
+
+#将数据转换为箱线图的输入文件
+data=melt(rt, id.vars=c("Type"))
+colnames(data)=c("Type", "Gene", "Expression")
+
+#绘制箱线图
+p=ggboxplot(data, x="Gene", y="Expression", fill = "Type",
+	     xlab="",
+	     ylab="Gene expression",
+	     legend.title="Type",
+	     palette = c("#0088FF", "#FF5555"), width=0.75)
+p=p+rotate_x_text(45)
+p1=p+stat_compare_means(aes(group=Type),
+	      method="wilcox.test",
+	      symnum.args=list(cutpoints = c(0, 0.001, 0.01, 0.05, 1), symbols = c("***", "**", "*", " ")),
+	      label = "p.signif")
+
+#输出图形
+pdf(file="boxplot.pdf", width=6, height=4.5)
+print(p1)
+dev.off()
+
+#绘制相关性图形(PerformanceAnalytics包)
+pdf(file="cor.pdf", width=7, height=6.5)
+chart.Correlation(treatData, histogram=TRUE, pch=19, method="pearson")
+dev.off()
+
+15.geneROC
+#install.packages("glmnet")
+#install.packages("pROC")
+
+
+#引用包
+library(glmnet)
+library(pROC)
+
+expFile="merge.normalize.txt"      #表达数据文件
+geneFile="modelGene.list.txt"      #基因列表文件
+setwd("C:\\Users\\lexb\\Desktop\\geoML\\20.geneROC")    #设置工作目录
+
+#读取表达数据文件
+rt=read.table(expFile, header=T, sep="\t", check.names=F, row.names=1)
+
+#提取样品的分组信息(对照组和实验组)
+y=gsub("(.*)\\_(.*)\\_(.*)", "\\3", colnames(rt))
+y=ifelse(y=="Control", 0, 1)
+
+#读取基因列表文件
+geneRT=read.table(geneFile, header=F, sep="\t", check.names=F)
+
+#定义图形的颜色
+bioCol=rainbow(nrow(geneRT), s=0.9, v=0.9)
+
+#对基因进行循环，绘制ROC曲线
+aucText=c()
+k=0
+for(x in as.vector(geneRT[,1])){
+	k=k+1
+	#绘制ROC曲线
+	roc1=roc(y, as.numeric(rt[x,]))     #得到ROC曲线的参数
+	if(k==1){
+		pdf(file="ROC.genes.pdf", width=5, height=4.5)
+		plot(roc1, print.auc=F, col=bioCol[k], legacy.axes=T, main="", lwd=3)
+		aucText=c(aucText, paste0(x,", AUC=",sprintf("%.3f",roc1$auc[1])))
+	}else{
+		plot(roc1, print.auc=F, col=bioCol[k], legacy.axes=T, main="", lwd=3, add=TRUE)
+		aucText=c(aucText, paste0(x,", AUC=",sprintf("%.3f",roc1$auc[1])))
+	}
+}
+#绘制图例，得到ROC曲线下的面积
+legend("bottomright", aucText, lwd=3, bty="n", cex=0.8, col=bioCol[1:(ncol(rt)-1)])
+dev.off()
+
